@@ -1,0 +1,22 @@
+name: smoke
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  action-yml-lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate action.yml structure
+        run: |
+          python3 -c "
+          import yaml, sys
+          a = yaml.safe_load(open('action.yml'))
+          assert a['name'] and a['description'] and a['runs']['using'] == 'composite'
+          assert set(a['inputs']) >= {'file','format','api-key','api-base','fail-on'}
+          assert set(a['outputs']) >= {'results-json','total-files','total-errors'}
+          print('OK: action.yml structure valid')
+          "

@@ -1,0 +1,132 @@
+name: 'Validate EU e-Invoice'
+description: 'Validate EU electronic invoices (Peppol BIS, EN 16931, XRechnung, Factur-X, UBL, CII) in CI. Fails the build on schema or business-rule errors.'
+author: 'Inverso Hub S.R.L.'
+branding:
+  icon: 'check-circle'
+  color: 'blue'
+
+inputs:
+  file:
+    description: 'Path or glob to one or more invoice files (.xml, .pdf for Factur-X). Required.'
+    required: true
+  format:
+    description: 'Invoice format. One of: peppol-bis-3 (default), en16931-ubl, en16931-cii, xrechnung-ubl, xrechnung-cii, factur-x, ubl, cii, auto. Use "auto" to sniff from the customization ID.'
+    required: false
+    default: 'peppol-bis-3'
+  api-key:
+    description: 'eleata API key (ela_live_…). Get one free at https://eleata.io/signup (200 validations/month, no card).'
+    required: true
+  api-base:
+    description: 'Override the API base URL. Defaults to the public eleata.io endpoint.'
+    required: false
+    default: 'https://api.eleata.io'
+  fail-on:
+    description: 'Severity threshold that fails the workflow. One of: error (default), warning, never.'
+    required: false
+    default: 'error'
+
+outputs:
+  results-json:
+    description: 'Path to a JSON file with the validation result for every file processed.'
+    value: ${{ steps.run.outputs.results-json }}
+  total-files:
+    description: 'Number of files validated.'
+    value: ${{ steps.run.outputs.total-files }}
+  total-errors:
+    description: 'Total error-severity findings across all files.'
+    value: ${{ steps.run.outputs.total-errors }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Validate invoices
+      id: run
+      shell: bash
+      env:
+        ELEATA_API_KEY: ${{ inputs.api-key }}
+        ELEATA_API_BASE: ${{ inputs.api-base }}
+        ELEATA_FILE_GLOB: ${{ inputs.file }}
+        ELEATA_FORMAT: ${{ inputs.format }}
+        ELEATA_FAIL_ON: ${{ inputs.fail-on }}
+      run: |
+        set -euo pipefail
+
+        if ! command -v jq >/dev/null 2>&1; then
+          echo "::error::jq is required (pre-installed on ubuntu-latest runners)."
+          exit 2
+        fi
+
+        results_file="$(mktemp -t eleata-results-XXXXXX.json)"
+        echo "[]" > "$results_file"
+
+        shopt -s globstar nullglob
+        # shellcheck disable=SC2206
+        files=( $ELEATA_FILE_GLOB )
+        if [ ${#files[@]} -eq 0 ]; then
+          echo "::error::No files matched glob: $ELEATA_FILE_GLOB"
+          exit 2
+        fi
+
+        total_files=0
+        total_errors=0
+        total_warnings=0
+
+        for f in "${files[@]}"; do
+          [ -f "$f" ] || continue
+          total_files=$((total_files + 1))
+          echo "::group::Validating $f (format=$ELEATA_FORMAT)"
+
+          # Capture both the JSON body and the HTTP status code on a single
+          # call so a transient 5xx is surfaced clearly and we never silently
+          # treat an error envelope as a "passed" validation.
+          body_file="$(mktemp)"
+          status=$(curl -sS -o "$body_file" -w '%{http_code}' \
+            -X POST "$ELEATA_API_BASE/v1/validate" \
+            -H "Authorization: Bearer $ELEATA_API_KEY" \
+            -F "file=@$f" \
+            -F "format=$ELEATA_FORMAT") || status="000"
+
+          if [ "$status" != "200" ]; then
+            echo "::error file=$f::HTTP $status from /v1/validate"
+            head -c 800 "$body_file" || true; echo
+            rm -f "$body_file"
+            exit 1
+          fi
+
+          # jq merges {file, ...validation} into the results array.
+          jq --arg fn "$f" '. + {file:$fn}' "$body_file" > "$body_file.with"
+          jq --slurp '.[0] + [.[1]]' "$results_file" "$body_file.with" > "$results_file.new"
+          mv "$results_file.new" "$results_file"
+
+          errs=$(jq '[.errors[]?  | select(.severity == "error")]   | length' "$body_file")
+          warns=$(jq '[.errors[]? | select(.severity == "warning")] | length' "$body_file")
+          total_errors=$((total_errors + errs))
+          total_warnings=$((total_warnings + warns))
+
+          if [ "$errs" -gt 0 ]; then
+            echo "::warning file=$f::$errs error(s) found:"
+            jq -r '.errors[] | select(.severity == "error") | "  \(.rule_id): \(.message) — fix: \(.fix_hint)"' "$body_file"
+          else
+            echo "::notice file=$f::clean ($warns warnings)"
+          fi
+          rm -f "$body_file" "$body_file.with"
+          echo "::endgroup::"
+        done
+
+        echo "results-json=$results_file" >> "$GITHUB_OUTPUT"
+        echo "total-files=$total_files"    >> "$GITHUB_OUTPUT"
+        echo "total-errors=$total_errors"  >> "$GITHUB_OUTPUT"
+
+        echo "## eleata · e-invoice validation" >> "$GITHUB_STEP_SUMMARY"
+        echo "" >> "$GITHUB_STEP_SUMMARY"
+        echo "- Files validated: **$total_files**" >> "$GITHUB_STEP_SUMMARY"
+        echo "- Errors: **$total_errors**" >> "$GITHUB_STEP_SUMMARY"
+        echo "- Warnings: **$total_warnings**" >> "$GITHUB_STEP_SUMMARY"
+
+        case "$ELEATA_FAIL_ON" in
+          error)   [ "$total_errors"   -gt 0 ] && exit 1 ;;
+          warning) [ "$total_warnings" -gt 0 ] || [ "$total_errors" -gt 0 ] && exit 1 ;;
+          never) ;;
+          *) echo "::error::invalid fail-on=$ELEATA_FAIL_ON"; exit 2 ;;
+        esac
+        exit 0
