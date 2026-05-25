@@ -81,10 +81,10 @@ runs:
           # treat an error envelope as a "passed" validation.
           body_file="$(mktemp)"
           status=$(curl -sS -o "$body_file" -w '%{http_code}' \
-            -X POST "$ELEATA_API_BASE/v1/validate" \
+            -X POST "$ELEATA_API_BASE/v1/validate?format=$ELEATA_FORMAT" \
             -H "Authorization: Bearer $ELEATA_API_KEY" \
-            -F "file=@$f" \
-            -F "format=$ELEATA_FORMAT") || status="000"
+            -H "Content-Type: application/xml" \
+            --data-binary "@$f") || status="000"
 
           if [ "$status" != "200" ]; then
             echo "::error file=$f::HTTP $status from /v1/validate"
