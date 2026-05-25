@@ -1,5 +1,5 @@
 name: 'Validate EU e-Invoice'
-description: 'Validate EU electronic invoices (Peppol BIS, EN 16931, XRechnung, Factur-X, UBL, CII) in CI. Fails the build on schema or business-rule errors.'
+description: 'Validate Peppol BIS, EN 16931, XRechnung, Factur-X, UBL, CII e-invoices in CI. Plain-English fix per error.'
 author: 'Inverso Hub S.R.L.'
 branding:
   icon: 'check-circle'
